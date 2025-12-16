@@ -1,0 +1,761 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GAS連携 カスタムWeb検索</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f9fc; /* わずかに青みがかった背景 */
+        }
+        
+        /* 検索結果アイテムのベーススタイル */
+        .search-result {
+            transition: all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+            border-radius: 0.75rem; /* rounded-xl */
+        }
+        /* 検索結果アイテムのホバー効果（より洗練された影と動き） */
+        .search-result:hover {
+            box-shadow: 0 8px 15px rgba(0, 0, 0, 0.1);
+            transform: translateY(-3px);
+            background-color: #ffffff; /* ホバー時は白く */
+        }
+        .search-result-link {
+            font-size: 1.25rem; /* Result title size */
+            color: #1a0dab; /* Google blue link color */
+            font-weight: 600; /* より目立たせる */
+        }
+        .search-result-link:hover {
+             text-decoration: underline;
+        }
+        .search-result-url {
+            color: #006621; /* Google green URL color */
+            font-size: 0.875rem;
+        }
+        /* カスタムなシャドウとグラデーション */
+        .gradient-button {
+            background-image: linear-gradient(to right, #3b82f6, #2563eb); /* blue-500 to blue-600 */
+            box-shadow: 0 4px 15px rgba(59, 130, 246, 0.4);
+        }
+        .gradient-button:hover {
+            background-image: linear-gradient(to right, #2563eb, #1e40af); /* blue-600 to blue-800 */
+        }
+        /* モード切替タブのアクティブスタイル */
+        .tab-active {
+            color: #1a0dab;
+            border-bottom: 3px solid #1a0dab;
+            font-weight: 600;
+        }
+        /* テキストを3行で省略するCSS */
+        .truncate-3-lines {
+            display: -webkit-box;
+            -webkit-box-orient: vertical;
+            -webkit-line-clamp: 3;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        /* 画像サイドバーのスタイル */
+        #image-sidebar {
+            position: fixed;
+            top: 0;
+            right: 0;
+            width: 380px; /* サイドバーの幅 */
+            height: 100%;
+            background-color: white;
+            box-shadow: -4px 0 12px rgba(0, 0, 0, 0.1);
+            transform: translateX(380px); /* 初期状態で非表示 */
+            transition: transform 0.3s ease-in-out;
+            z-index: 20;
+            padding-top: 6rem; /* ヘッダーの分を空ける */
+        }
+        #image-sidebar.open {
+            transform: translateX(0); /* 表示状態 */
+        }
+        /* 検索結果エリアの右側にスペースを空ける */
+        .results-with-sidebar {
+            padding-right: 400px; /* サイドバーの幅 + 余白 */
+        }
+
+        /* 画面が小さいときはサイドバーを無効化 */
+        @media (max-width: 1024px) {
+            #image-sidebar {
+                display: none;
+            }
+            .results-with-sidebar {
+                padding-right: initial !important; /* !importantで強制的に上書き */
+            }
+        }
+
+        /* --- アニメーション関連の追加CSS --- */
+        /* 新規追加：検索結果のフェードインアニメーション */
+        @keyframes fadeInSlideUp {
+            from {
+                opacity: 0;
+                transform: translateY(15px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+        /* ウェブ検索結果アイテム用のアニメーションクラス */
+        .result-animate-in {
+            animation: fadeInSlideUp 0.4s ease-out forwards;
+            opacity: 0; /* 初期状態を非表示に */
+        }
+        /* 画像検索結果アイテム用のアニメーションクラス */
+        .image-animate-in {
+            animation: fadeInSlideUp 0.4s ease-out forwards;
+            opacity: 0; /* 初期状態を非表示に */
+        }
+
+        /* ローディングスピナーのCSS */
+        .loading-spinner {
+            border: 4px solid #f3f3f3;
+            border-top: 4px solid #3b82f6;
+            border-radius: 50%;
+            width: 30px;
+            height: 30px;
+            animation: spin 1s linear infinite;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body class="p-4 sm:p-8">
+    
+    <!-- Header with Search Box (検索後に上部に固定されるバー) -->
+    <div id="header-search" class="fixed top-0 left-0 right-0 bg-white border-b border-gray-200 shadow-lg p-3 z-10 hidden md:block">
+        <div class="max-w-4xl mx-auto">
+            <div class="flex items-center">
+                
+                <!-- ロゴテキスト「MySearch」を削除し、空のスペースを作成 -->
+                <div class="mr-8 w-12 h-6"></div> 
+                
+                <!-- 検索入力とサジェスト (Header) -->
+                <div class="flex-grow flex flex-col relative">
+                    <input type="text" id="search-input-header" placeholder="検索キーワードを入力..." 
+                           class="flex-grow p-2 border border-gray-300 rounded-full shadow-inner focus:ring-blue-500 focus:border-blue-500"
+                           onkeydown="if(event.key === 'Enter') performSearch(document.getElementById('search-input-header').value)"
+                           onkeyup="handleSuggest(document.getElementById('search-input-header'))"
+                           onblur="setTimeout(() => hideSuggest('suggest-list-header'), 100)"> <!-- blurでリストを非表示 -->
+                    
+                    <!-- サジェスト結果コンテナ (Header) -->
+                    <div id="suggest-list-header" class="absolute top-full left-0 right-0 bg-white border border-gray-200 rounded-lg shadow-xl mt-1 z-30 hidden overflow-hidden">
+                        <!-- Suggestions will go here -->
+                    </div>
+                </div>
+
+                <!-- 検索ボタン（アイコンは残す） -->
+                <button onclick="performSearch(document.getElementById('search-input-header').value)"
+                        class="ml-3 p-2 text-gray-600 hover:text-blue-600 rounded-full transition duration-150">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
+                </button>
+            </div>
+            
+            <!-- 検索モード切替タブ -->
+            <div id="search-tabs" class="flex mt-3 border-t pt-2 space-x-6 text-gray-600 text-sm">
+                <button id="tab-web" onclick="setSearchMode('web')" class="pb-1 transition duration-150 hover:text-blue-600 tab-active">
+                    ウェブ
+                </button>
+                <button id="tab-image" onclick="setSearchMode('image')" class="pb-1 transition duration-150 hover:text-blue-600">
+                    画像
+                </button>
+            </div>
+        </div>
+    </div>
+    
+    <!-- Initial Search View (初期画面) -->
+    <div id="initial-view" class="flex flex-col items-center justify-center min-h-screen pt-16 pb-16">
+        <!-- ロゴテキスト「MySearch」を削除 -->
+        <div class="h-10 mb-10"></div>
+        <div class="w-full max-w-xl relative">
+            <div class="flex items-center p-1 border border-gray-300 rounded-full shadow-2xl hover:shadow-3xl transition duration-300 bg-white z-10 relative">
+                <input type="text" id="search-input-initial" placeholder="検索キーワードを入力してください..." 
+                       class="flex-grow p-3 px-5 text-lg rounded-full focus:outline-none bg-transparent"
+                       onkeydown="if(event.key === 'Enter') performSearch(document.getElementById('search-input-initial').value)"
+                       onkeyup="handleSuggest(document.getElementById('search-input-initial'))"
+                       onblur="setTimeout(() => hideSuggest('suggest-list-initial'), 100)"> <!-- blurでリストを非表示 -->
+                
+                <!-- グラデーションボタン（アイコンは残す） -->
+                <button onclick="performSearch(document.getElementById('search-input-initial').value)"
+                        class="p-3 mr-1 gradient-button text-white rounded-full transition duration-200 active:shadow-none">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
+                </button>
+            </div>
+            <!-- サジェスト結果コンテナ (Initial) -->
+            <div id="suggest-list-initial" class="absolute top-full left-0 right-0 bg-white border border-gray-200 rounded-lg shadow-xl mt-2 z-30 hidden overflow-hidden">
+                <!-- Suggestions will go here -->
+            </div>
+        </div>
+    </div>
+
+    <!-- Search Results View (検索結果表示エリア) -->
+    <div id="results-view" class="max-w-4xl mx-auto pt-[180px] hidden"> <!-- ヘッダーの高さに合わせてptを調整 -->
+        <div id="results-count" class="text-sm text-gray-600 mb-4 ml-2"></div>
+        
+        <!-- 画像検索結果用のコンテナ（フレックスで並べる） -->
+        <div id="image-results-container" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4 hidden"></div>
+        
+        <!-- ウェブ検索結果用のコンテナ -->
+        <div id="web-results-container" class="space-y-4"></div>
+
+        <!-- ローディングインジケータと終了メッセージ -->
+        <div id="loading-indicator" class="flex flex-col items-center justify-center p-8 hidden">
+             <!-- ここにスピナーとメッセージが表示されます -->
+        </div>
+    </div>
+
+    <!-- 画像プレビューサイドバー (Desktop/Tabletのみ) -->
+    <div id="image-sidebar" class="hidden lg:block">
+        <div class="p-4 flex flex-col h-full">
+            <!-- 閉じるボタン -->
+            <button onclick="hideSidebar()" class="absolute top-2 right-2 p-2 text-gray-500 hover:text-gray-800 rounded-full transition duration-150">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+            </button>
+
+            <!-- 画像本体 -->
+            <div id="sidebar-image-container" class="bg-gray-200 rounded-lg overflow-hidden flex items-center justify-center p-2 mb-4 flex-shrink-0" style="height: 40%;">
+                <img id="sidebar-image" class="max-w-full max-h-full object-contain" src="" alt="プレビュー画像">
+            </div>
+
+            <!-- 画像情報とリンク -->
+            <div id="sidebar-info" class="flex-grow overflow-y-auto space-y-3">
+                <a id="sidebar-link-button" href="#" target="_blank" class="w-full inline-block text-center py-2 px-4 rounded-full gradient-button text-white font-semibold shadow-lg hover:shadow-xl transition duration-200">
+                    サイトを表示
+                </a>
+                <p class="text-sm text-gray-500 pt-3">画像ソース：<span id="sidebar-display-link" class="font-medium text-gray-700 break-all"></span></p>
+                <p id="sidebar-title" class="text-xl font-bold pt-4"></p>
+                <p id="sidebar-snippet" class="text-gray-700 text-sm"></p>
+            </div>
+        </div>
+    </div>
+
+
+    <script>
+        // ==============================================================================
+        // 🚨【必須】ここに、デプロイしたGAS WebアプリのURLを貼り付けてください
+        // (ユーザーが貼り付けたURLを維持)
+        // ==============================================================================
+        const GAS_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbyVpzG9RwaAZSM52aXghbQWgWR44TucjBANGDBK5gnXmf6Q93Sb4c9ZQuD74JBe0oY-PQ/exec"; 
+        
+        const initialView = document.getElementById('initial-view');
+        const resultsView = document.getElementById('results-view');
+        const headerSearch = document.getElementById('header-search');
+        const resultsCountElement = document.getElementById('results-count');
+        const imageResultsContainer = document.getElementById('image-results-container');
+        const webResultsContainer = document.getElementById('web-results-container');
+        const imageSidebar = document.getElementById('image-sidebar');
+        const loadingIndicator = document.getElementById('loading-indicator');
+        
+        // --- グローバル状態管理 ---
+        let searchMode = 'web'; // 'web' または 'image'
+        let currentItems = []; // これまでに読み込んだ全検索結果を保持する配列 (サイドバー表示用)
+        let currentStart = 1; // 次の検索APIコールで指定する開始位置 (1, 11, 21...)
+        let totalResults = 0; // APIから報告された検索結果の合計件数
+        let isLoading = false; // 検索中かどうかを示すフラグ (重複ロード防止)
+
+        // ==============================================================================
+        // ユーティリティ関数
+        // ==============================================================================
+
+        // APIコールの頻度を制限するデバウンス関数
+        function debounce(func, delay) {
+            let timeoutId;
+            return function(...args) {
+                clearTimeout(timeoutId);
+                timeoutId = setTimeout(() => {
+                    func.apply(this, args);
+                }, delay);
+            };
+        }
+
+        // 指数バックオフ付きのFetchラッパー関数
+        const fetchWithRetry = async (url, options = {}, maxRetries = 3) => {
+            for (let i = 0; i < maxRetries; i++) {
+                try {
+                    const response = await fetch(url, options);
+                    if (!response.ok) {
+                        throw new Error(`HTTP error! status: ${response.status}`);
+                    }
+                    return response;
+                } catch (error) {
+                    if (i < maxRetries - 1) {
+                        const delay = Math.pow(2, i) * 1000;
+                        console.warn(`Fetch failed. Retrying in ${delay / 1000}s...`);
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                    } else {
+                        throw error;
+                    }
+                }
+            }
+        };
+
+        // ==============================================================================
+        // UI操作関数
+        // ==============================================================================
+
+        // サイドバーを表示する関数
+        function showSidebar(item) {
+            // モバイルではサイドバーを無効化
+            if (window.innerWidth <= 1024) return; 
+
+            document.getElementById('sidebar-image').src = item.pagemap.cse_image[0].src;
+            document.getElementById('sidebar-image').alt = item.title || 'プレビュー画像';
+            document.getElementById('sidebar-display-link').textContent = item.displayLink || '';
+            document.getElementById('sidebar-link-button').href = item.link;
+            document.getElementById('sidebar-title').textContent = item.title || '';
+            document.getElementById('sidebar-snippet').textContent = item.snippet || 'このサイトについての説明はありません。';
+            
+            imageSidebar.classList.add('open');
+            // サイドバー表示中は結果ビューコンテナの右側に余白を持たせる
+            resultsView.classList.add('results-with-sidebar');
+        }
+
+        // サイドバーを非表示にする関数
+        function hideSidebar() {
+            imageSidebar.classList.remove('open');
+            resultsView.classList.remove('results-with-sidebar');
+        }
+        
+        // 検索モードを切り替え、可能であれば再検索を実行する
+        function setSearchMode(mode) {
+            searchMode = mode;
+            
+            // タブのUIを更新
+            document.getElementById('tab-web').classList.remove('tab-active');
+            document.getElementById('tab-image').classList.remove('tab-active');
+            document.getElementById(`tab-${mode}`).classList.add('tab-active');
+            
+            // サイドバーを閉じる
+            hideSidebar();
+
+            // キーワードがあれば、新しいモードで再検索を実行
+            const keyword = document.getElementById('search-input-header').value.trim();
+            if (keyword) {
+                // 初回検索としてロード
+                loadResults(keyword, true);
+            } else {
+                // キーワードがない場合は結果エリアをクリア
+                webResultsContainer.innerHTML = '';
+                imageResultsContainer.innerHTML = '';
+                resultsCountElement.textContent = 'キーワードを入力してください。';
+                
+                // コンテナの表示/非表示を切り替え
+                webResultsContainer.classList.add('hidden');
+                imageResultsContainer.classList.add('hidden');
+                updateLoadingIndicator(); // インジケーターを非表示
+            }
+        }
+
+        // ローディングインジケーターの状態を更新する関数
+        function updateLoadingIndicator() {
+            // ローディングインジケーターの表示/非表示を切り替え
+            loadingIndicator.classList.toggle('hidden', !isLoading && searchMode === 'web' && currentItems.length >= totalResults);
+            
+            // コンテンツの更新
+            loadingIndicator.innerHTML = ''; // 一旦クリア
+
+            if (isLoading) {
+                // ローディング中
+                loadingIndicator.innerHTML = `
+                    <div class="loading-spinner mb-2"></div>
+                    <p class="text-gray-600">検索結果を読み込み中...</p>
+                `;
+            } else if (searchMode === 'web' && currentItems.length >= totalResults && totalResults > 0) {
+                // ウェブ検索が最後まで読み込まれた
+                loadingIndicator.innerHTML = `
+                    <p class="text-gray-500 border-t pt-4 mt-4 w-full text-center">--- 検索結果は以上です (${currentItems.length}件表示中) ---</p>
+                `;
+            }
+        }
+        
+        // エラーメッセージを表示する関数
+        function showCustomError(title, message) {
+            webResultsContainer.classList.add('hidden');
+            imageResultsContainer.classList.add('hidden');
+            // ローディング表示は終了させる
+            isLoading = false;
+            updateLoadingIndicator(); 
+            resultsCountElement.textContent = 'エラーが発生しました。';
+
+            // 前回のエラーメッセージを削除
+            const existingError = document.querySelector('.error-message-card');
+            if (existingError) existingError.remove();
+
+            // エラー表示はresultsView直下に挿入
+            const errorHtml = `
+                <div class="error-message-card bg-white border border-red-300 p-6 rounded-xl shadow-lg max-w-lg mx-auto mt-8">
+                    <div class="flex items-start">
+                        <svg class="h-6 w-6 text-red-600 mr-4 flex-shrink-0" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clip-rule="evenodd" /></svg>
+                        <div>
+                            <p class="font-bold text-red-800 text-lg mb-1">${title}</p>
+                            <p class="text-sm text-red-700">${message}</p>
+                            <p class="text-xs text-red-500 mt-2">💡 GASのURL、またはバックエンドコードの「action=search」や「start」パラメータの処理を確認してください。</p>
+                        </div>
+                    </div>
+                </div>
+            `;
+            // resultsView直下に挿入
+            resultsView.insertBefore(document.createRange().createContextualFragment(errorHtml), webResultsContainer);
+        }
+
+        // 結果をHTMLとして描画する関数
+        function renderResults(itemsToRender, startIndex) {
+            if (searchMode === 'web') {
+                itemsToRender.forEach((item, relativeIndex) => {
+                    const globalIndex = currentItems.indexOf(item); // currentItems内の正しいインデックス
+                    
+                    // 画像のサムネイルURLを取得
+                    const imageUrl = item.pagemap?.cse_image?.[0]?.src;
+                    const hasImage = !!imageUrl && window.innerWidth > 640; // モバイルでは画像を非表示
+                    
+                    // 画像が存在する場合に表示するHTMLを構築
+                    const imageHtml = hasImage ? `
+                        <div class="w-24 h-20 ml-4 flex-shrink-0 relative overflow-hidden rounded-md shadow-md bg-gray-100 hidden sm:block cursor-pointer"
+                            onclick="event.preventDefault(); event.stopPropagation(); showSidebar(currentItems[${globalIndex}])">
+                            <img src="${imageUrl}" 
+                                alt="${item.title || 'サムネイル'}" 
+                                class="w-full h-full object-cover"
+                                onerror="this.style.display='none';"
+                            >
+                        </div>
+                    ` : '';
+
+                    const resultDiv = document.createElement('div');
+                    
+                    // 💡 アニメーションクラスと遅延設定を追加
+                    resultDiv.classList.add('result-animate-in');
+                    // 遅延時間: (現在のアイテムのインデックス) * 50ms (滑らかなカスケード効果のため)
+                    resultDiv.style.animationDelay = `${relativeIndex * 50}ms`;
+                    
+                    // ウェブ結果では、画像がある場合にのみクリックイベントを付けてサイドバーを表示
+                    resultDiv.onclick = hasImage ? (e) => {
+                        e.preventDefault();
+                        showSidebar(currentItems[globalIndex]);
+                    } : () => {
+                         // 画像がない場合は直接リンクに飛ぶ
+                         window.open(item.link, '_blank');
+                    };
+                    resultDiv.className += ' search-result p-4 bg-white shadow-md cursor-pointer border border-gray-100 flex items-start justify-between'; 
+                    resultDiv.innerHTML = `
+                        <div class="${hasImage ? 'w-3/4' : 'w-full'} min-w-0 pr-4">
+                            <p class="search-result-url">${item.displayLink}</p>
+                            <a href="${item.link}" target="_blank" class="search-result-link block mb-1" onclick="event.stopPropagation();">
+                                ${item.title}
+                            </a>
+                            <!-- テキストを3行に制限 -->
+                            <p class="text-gray-700 truncate-3-lines">${item.snippet}</p>
+                        </div>
+                        ${imageHtml}
+                    `;
+                    webResultsContainer.appendChild(resultDiv);
+                });
+
+            } else if (searchMode === 'image') {
+                 // 画像検索の場合、追加読み込みに対応しないため初回のみ全件をクリアして再描画
+                 if (startIndex === 0) imageResultsContainer.innerHTML = '';
+                 
+                 itemsToRender.forEach((item, relativeIndex) => {
+                    const imageUrl = item.pagemap?.cse_image?.[0]?.src || 'https://placehold.co/150x150/f3f4f6/374151?text=No+Image';
+                    const imageTitle = item.title || '画像';
+
+                    const imageDiv = document.createElement('a');
+                    imageDiv.href = item.link; // クリックで元のページへ
+                    imageDiv.target = '_blank';
+                    
+                    // 💡 アニメーションクラスと遅延設定を追加
+                    imageDiv.classList.add('image-animate-in');
+                    imageDiv.style.animationDelay = `${relativeIndex * 50}ms`;
+
+                    imageDiv.className += ' search-result block overflow-hidden shadow-lg hover:shadow-xl';
+                    imageDiv.innerHTML = `
+                        <div class="w-full h-32 md:h-48 overflow-hidden flex items-center justify-center bg-gray-100">
+                            <img src="${imageUrl}" 
+                                 alt="${imageTitle}" 
+                                 class="w-full h-full object-cover transition-transform duration-300 hover:scale-105"
+                                 onerror="this.onerror=null; this.src='https://placehold.co/150x150/f3f4f6/374151?text=ロード失敗';"
+                            >
+                        </div>
+                    `;
+                    imageResultsContainer.appendChild(imageDiv);
+                 });
+            }
+        }
+        
+        // ==============================================================================
+        // 検索/サジェスト実行関数
+        // ==============================================================================
+
+        // サジェストを選択したときの処理
+        function selectSuggestion(keyword, inputElement) {
+            // 入力欄にキーワードを設定
+            inputElement.value = keyword; 
+            
+            // サジェストリストを非表示にする
+            hideSuggest('suggest-list-initial');
+            hideSuggest('suggest-list-header');
+            
+            // 検索を実行
+            performSearch(keyword);
+        }
+
+        // サジェストリストを非表示にする
+        function hideSuggest(id) {
+            const suggestContainer = document.getElementById(id);
+            if (suggestContainer) {
+                suggestContainer.classList.add('hidden');
+                suggestContainer.innerHTML = ''; // コンテンツもクリア
+            }
+        }
+
+        // GAS経由でサジェスト結果を取得する関数
+        async function fetchSuggest(query, inputElement) {
+            const suggestContainerId = inputElement.id.includes('initial') ? 'suggest-list-initial' : 'suggest-list-header';
+            const suggestContainer = document.getElementById(suggestContainerId);
+            suggestContainer.innerHTML = '';
+
+            if (query.length < 2) {
+                suggestContainer.classList.add('hidden');
+                return;
+            }
+
+            // 💡 GASで「action=suggest」がサジェストAPIを呼び出すように実装されていることを期待します。
+            const apiUrl = `${GAS_WEB_APP_URL}?action=suggest&q=${encodeURIComponent(query)}`;
+
+            try {
+                const response = await fetchWithRetry(apiUrl);
+                const data = await response.json(); 
+
+                // 応答が配列であることを期待 (例: ["suggestion1", "suggestion2"])
+                const suggestions = Array.isArray(data) ? data : [];
+
+                if (suggestions.length > 0) {
+                    suggestions.slice(0, 5).forEach(suggestion => { // 最大5件に制限
+                        const item = document.createElement('div');
+                        item.className = 'p-3 hover:bg-gray-100 cursor-pointer text-gray-800 flex items-center';
+                        item.innerHTML = `
+                            <svg class="w-4 h-4 mr-3 text-gray-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
+                            ${suggestion}
+                        `;
+                        item.onmousedown = (e) => {
+                            e.preventDefault(); // blurイベントによる非表示を防ぐ
+                            selectSuggestion(suggestion, inputElement);
+                        };
+                        suggestContainer.appendChild(item);
+                    });
+                    suggestContainer.classList.remove('hidden');
+                } else {
+                    suggestContainer.classList.add('hidden');
+                }
+            } catch (error) {
+                console.error('サジェストAPI呼び出しエラー:', error);
+                suggestContainer.classList.add('hidden');
+            }
+        }
+        
+        // デバウンスされたサジェスト取得関数
+        const debouncedFetchSuggest = debounce(fetchSuggest, 300);
+
+        // キーアップ時にデバウンスされたサジェスト関数を呼び出す
+        function handleSuggest(inputElement) {
+            const query = inputElement.value.trim();
+            if (query.length > 1) {
+                debouncedFetchSuggest(query, inputElement);
+            } else {
+                const suggestContainerId = inputElement.id.includes('initial') ? 'suggest-list-initial' : 'suggest-list-header';
+                hideSuggest(suggestContainerId);
+            }
+        }
+
+        // メインの検索実行/結果ロード関数
+        async function loadResults(keywordInput, isNewSearch = true) {
+            if (isLoading && !isNewSearch) return; // 重複ロードを防止
+            
+            const keyword = keywordInput.trim();
+            if (!keyword) return;
+
+            // 1. 新規検索時の状態リセットとUI切り替え
+            if (isNewSearch) {
+                // 検索が実行されたら、初期表示を非表示にし、結果ビューを表示する
+                initialView.classList.add('hidden');
+                resultsView.classList.remove('hidden');
+                headerSearch.classList.remove('hidden');
+
+                // 検索バーを同期
+                document.getElementById('search-input-header').value = keyword;
+                document.getElementById('search-input-initial').value = keyword;
+
+                // 結果コンテナをクリア
+                webResultsContainer.innerHTML = '';
+                imageResultsContainer.innerHTML = '';
+                currentItems = []; // 検索結果をリセット
+                currentStart = 1; 
+                totalResults = 0;
+                hideSidebar(); // サイドバーを閉じる
+            }
+            
+            // ローディング開始
+            isLoading = true;
+            updateLoadingIndicator();
+            resultsCountElement.innerHTML = isNewSearch ? `<span class="text-gray-500">検索中...</span>` : resultsCountElement.innerHTML; // 新規検索時のみ「検索中」を表示
+
+            // モードに応じたコンテナの表示/非表示切り替え
+            webResultsContainer.classList.toggle('hidden', searchMode === 'image');
+            imageResultsContainer.classList.toggle('hidden', searchMode === 'web');
+
+            // 前回のエラーメッセージを削除
+            const existingError = document.querySelector('.error-message-card');
+            if (existingError) existingError.remove();
+
+            // GASに渡す検索タイプ、開始位置、アクションパラメータを設定
+            const searchTypeParam = searchMode === 'image' ? `&searchType=image` : ''; 
+            
+            const startParam = `&start=${currentStart}`; 
+            const actionParam = `&action=search`;
+
+            // 🌟🌟🌟 クライアント側から強力なキャッシュ無効化パラメータを追加 🌟🌟🌟
+            // これにより、ブラウザや中間キャッシュが常に一意のURLと認識する
+            const cacheBuster = `&cb=${new Date().getTime()}`;
+
+            try {
+                // 2. GASのURLにキーワードと検索タイプ、開始位置、アクションを付けてリクエストを送信
+                const apiUrl = `${GAS_WEB_APP_URL}?q=${encodeURIComponent(keyword)}${searchTypeParam}${startParam}${actionParam}${cacheBuster}`; 
+                
+                // 🚨 デバッグログ: APIコール直前（送信URLも表示）
+                console.log(`[DEBUG] 🚀 API Call Start. Query: ${keyword}, Start Param: ${currentStart}`);
+                console.log(`[DEBUG] 🌐 Full API URL: ${apiUrl}`);
+
+                const response = await fetchWithRetry(apiUrl);
+                const data = await response.json(); 
+
+                // 3. GASからの応答を処理
+                if (data.error) {
+                    // 🚨 デバッグログ: エラー応答
+                    console.error('[DEBUG] ❌ API Response Error:', data.error);
+                    throw new Error(data.error);
+                }
+                
+                // 4. 検索結果 (Google Custom Search APIの結果) を処理
+                const newItems = data.items || [];
+                
+                if (newItems.length === 0 && isNewSearch) {
+                    resultsCountElement.textContent = `「${keyword}」に一致する結果は見つかりませんでした。`;
+                    return;
+                }
+                
+                // 5. グローバル状態の更新
+                const startIndexForRender = currentItems.length; // レンダリング開始前の配列サイズ
+                currentItems.push(...newItems);
+                
+                if (data.searchInformation) {
+                    // APIが返す'totalResults'は文字列なので数値に変換
+                    totalResults = parseInt(data.searchInformation.totalResults, 10) || currentItems.length;
+                    // 次のページのためにstartを更新: (現在の最後のアイテムのインデックス + 1)
+                    currentStart = currentItems.length + 1;
+
+                    // 🚨 デバッグログ: 成功後の状態
+                    console.log(`[DEBUG] ✅ Success. Items Loaded: ${newItems.length}. New Total Items: ${currentItems.length}. New Current Start: ${currentStart}. Total Results Reported: ${totalResults}`);
+
+                } else {
+                    // searchInformationがない場合のフォールバック (無限ロード不可)
+                    totalResults = currentItems.length;
+                    currentStart = currentItems.length + 1;
+                    
+                    // 🚨 デバッグログ: searchInformationがない
+                    console.warn('[DEBUG] ⚠️ Missing searchInformation. Assuming end of results.');
+                }
+
+                // 6. 検索結果の件数表示を更新
+                if (isNewSearch && data.searchInformation) {
+                    resultsCountElement.innerHTML = `検索結果 約 ${data.searchInformation.formattedTotalResults} 件`;
+                } else if (!isNewSearch && searchMode === 'web') {
+                    // 2ページ目以降のウェブ検索では件数表示は更新しないが、読み込んだ件数は確認できるようにする
+                    console.log(`[DEBUG] Currently displayed items: ${currentItems.length}`);
+                }
+
+                // 7. 新しい結果のみをレンダリング
+                renderResults(newItems, startIndexForRender);
+                
+            } catch (error) {
+                // 🚨 デバッグログ: 失敗時の状態
+                console.error('[DEBUG] ❌ Search Failed:', error);
+                showCustomError("接続エラーまたはバックエンドエラー", `${error.message}. GASのURLまたはネットワーク接続を確認してください。`);
+            } finally {
+                // ローディング終了
+                isLoading = false;
+                updateLoadingIndicator();
+            }
+        }
+
+        // performSearchをloadResultsのラッパーとして定義
+        function performSearch(keywordInput) {
+            // これは新しい検索の開始（isNewSearch = true）
+            loadResults(keywordInput, true);
+        }
+
+        // スクロールイベントハンドラ（デバウンス済み）
+        const handleScroll = debounce(() => {
+            // ウェブ検索モードでない、または、すでに全件読み込み済み、または、現在ローディング中の場合は処理しない
+            if (searchMode !== 'web' || currentItems.length >= totalResults || isLoading) {
+                return;
+            }
+
+            // スクロール位置がページの最下部に近いかチェック
+            // 画面の高さ + スクロール量 >= ドキュメント全体の高さ - 300px (余裕を持たせる)
+            const scrollTop = window.scrollY || document.documentElement.scrollTop;
+            const scrollHeight = document.documentElement.scrollHeight;
+            const clientHeight = document.documentElement.clientHeight;
+
+            if (scrollTop + clientHeight >= scrollHeight - 300) {
+                const keyword = document.getElementById('search-input-header').value.trim();
+                if (keyword) {
+                    // 次のページの読み込みを開始 (isNewSearch = false)
+                    console.log('--- Triggering automatic load more via scroll ---');
+                    loadResults(keyword, false);
+                }
+            }
+        }, 100); // 100msのデバウンス
+
+        
+        // 初回ロード時に初期検索バーにフォーカス
+        window.onload = () => {
+             // URLパラメータからqを取得し、あれば検索を実行
+            const urlParams = new URLSearchParams(window.location.search);
+            const initialQuery = urlParams.get('q');
+
+            // 初回表示時にウェブ検索モードを明示的にセット
+            setSearchMode('web'); 
+
+            if (initialQuery) {
+                // URLクエリがあれば、それを検索バーに設定し、検索を実行
+                document.getElementById('search-input-initial').value = initialQuery;
+                document.getElementById('search-input-header').value = initialQuery; // ヘッダーにも設定
+                
+                // 検索開始
+                performSearch(initialQuery);
+            } else {
+                // なければ初期画面の検索バーにフォーカス
+                document.getElementById('search-input-initial').focus();
+            }
+
+             // Escキーが押されたときにサイドバーを閉じるイベントを追加
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && imageSidebar.classList.contains('open')) {
+                    hideSidebar();
+                }
+            });
+            
+            // スクロールイベントリスナーを追加して無限スクロールを有効化
+            window.addEventListener('scroll', handleScroll);
+        }
+        
+    </script>
+</body>
+</html>
